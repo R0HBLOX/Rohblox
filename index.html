@@ -30,15 +30,17 @@ input,textarea{width:100%;background:var(--bg);color:var(--text);border:1px soli
 <header><nav id="nav"></nav></header>
 <main><p id="msg" role="status"></p><div id="view">Loading…</div></main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
 <script>
-// PASTE YOUR TWO SUPABASE VALUES HERE (use the public "anon" key only)
-const SUPABASE_URL = "https://lripvjfnuzxboxkrrdfn.supabase.co/rest/v1/";
-const SUPABASE_KEY = "sb_publishable_WsIAT8vvs3seGnWLxWf0pQ_E-50mrZ_";
-
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const say = t => $("msg").textContent = t;
 let db, user = null, admin = false, page = "home";
+
+const card = p => `<div class="card">${p.avatar_url ? `<img src="${esc(p.avatar_url)}" alt="" width="96" height="96">` : ""}
+  <h3>${esc(p.roblox_username || "No Roblox account yet")}</h3>
+  <p class="mute">${p.verified ? "Verified" : "Not verified"}. Joined ${new Date(p.created_at).toLocaleDateString()}</p>
+  <p>${esc(p.bio)}</p></div>`;
 
 function go(p){ page = p; say(""); render(); }
 
@@ -50,7 +52,7 @@ async function render(){
   const v = $("view");
   if(page==="home"){
     v.innerHTML = `<h1>Trade, sell and buy Roblox items</h1>
-      <p class="mute">Accounts, profiles and the game directory are open now.</p>
+      <p class="mute">Accounts, verified Roblox profiles and the game directory are open now.</p>
       <div class="card"><h3>Stay safe</h3><p>Never share your password or cookie. This site is not affiliated with or endorsed by Roblox.</p></div>`;
   } else if(page==="account"){
     v.innerHTML = `<h2>Your account</h2><form class="card" id="auth">
@@ -69,17 +71,43 @@ async function render(){
     const { data: p, error } = await db.from("profiles").select().eq("id", user.id).single();
     if(page!=="profile") return;
     if(error) return say(error.message);
-    v.innerHTML = `<h2>Your profile</h2>
-      <p class="mute">${p.verified ? "Verified" : "Not verified"}. Joined ${new Date(p.created_at).toLocaleDateString()}${admin ? ". Administrator" : ""}</p>
-      <form class="card" id="prof">
-      <label>Roblox username<input id="rb" value="${esc(p.roblox_username)}" pattern="[A-Za-z0-9_]{3,20}" title="3 to 20 letters, numbers or _" required></label>
-      <label>About you<textarea id="bio" maxlength="300">${esc(p.bio)}</textarea></label>
-      <button>Save profile</button> <button type="button" class="quiet" id="out">Log out</button></form>`;
+    v.innerHTML = `<h2>Your profile</h2>${card(p)}
+      ${p.verified ? "" : `<form class="card" id="ver"><h3>Verify your Roblox account</h3>
+      <label>Roblox username<input id="rb" pattern="[A-Za-z0-9_]{3,20}" required></label>
+      <button>Get my code</button><div id="step" hidden><p>Paste these words into your Roblox profile's About section, save, then tap Check.</p>
+      <h3 id="code"></h3><button type="button" id="check">Check</button></div>
+      <p class="mute">Never add a code to your profile because someone else asked you to. We never need your Roblox password.</p></form>`}
+      <form class="card" id="prof"><label>About you<textarea id="bio" maxlength="300">${esc(p.bio)}</textarea></label>
+      <button>Save profile</button> <button type="button" class="quiet" id="out">Log out</button></form>
+      <form class="card" id="find"><label>Find a verified member<input id="who" placeholder="Roblox username" required></label>
+      <button>Search</button><div id="found"></div></form>`;
+    const call = async body => {
+      say("Working…");
+      const { data, error } = await db.functions.invoke("verify-roblox", { body });
+      if(error || data.error){ say(error ? "Verification service unavailable: " + error.message : data.error); return null; }
+      say(""); return data;
+    };
+    if(!p.verified){
+      $("ver").onsubmit = async e => {
+        e.preventDefault();
+        const d = await call({ action: "start", username: $("rb").value });
+        if(d){ $("code").textContent = d.code; $("step").hidden = false; }
+      };
+      $("check").onclick = async () => {
+        if(await call({ action: "check" })){ await render(); say("Roblox account verified."); }
+      };
+    }
     $("prof").onsubmit = async e => {
       e.preventDefault();
-      const { error } = await db.from("profiles")
-        .update({ roblox_username: $("rb").value, bio: $("bio").value }).eq("id", user.id);
-      say(error ? (error.code==="23505" ? "That username is already taken." : error.message) : "Profile saved.");
+      const { error } = await db.from("profiles").update({ bio: $("bio").value }).eq("id", user.id);
+      say(error ? error.message : "Profile saved.");
+    };
+    $("find").onsubmit = async e => {
+      e.preventDefault();
+      const name = $("who").value.trim().replace(/[\\%_]/g, "\\$&");
+      const { data, error } = await db.from("profiles").select().eq("verified", true).ilike("roblox_username", name);
+      if(error) return say(error.message);
+      $("found").innerHTML = data.length ? card(data[0]) : `<p class="mute">No verified member has that username.</p>`;
     };
     $("out").onclick = () => db.auth.signOut();
   } else {
@@ -111,7 +139,7 @@ async function render(){
 }
 
 if(!SUPABASE_URL.startsWith("https://")){
-  $("view").textContent = "Setup needed: paste your Supabase URL and anon key into index.html.";
+  $("view").textContent = "Setup needed: paste your Supabase URL and publishable key into config.js.";
 } else {
   db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
   db.auth.onAuthStateChange((_, session) => setTimeout(async () => {
