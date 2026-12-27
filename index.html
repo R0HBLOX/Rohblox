@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Roblox Marketplace</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Manrope:wght@700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#17161d;--card:#22202b;--line:#383547;--text:#f1eff8;--mute:#a6a2b8;--purple:#7c4dea;--cyan:#22d3ee;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 "DM Sans",system-ui,sans-serif}
+header,main{max-width:720px;margin:auto;padding:16px}
+h1,h2,h3{font-family:Manrope,system-ui,sans-serif;line-height:1.2}
+h1{font-size:2rem}
+nav{display:flex;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:12px}
+button,input,textarea{font:inherit;border-radius:10px;padding:10px 14px}
+button{background:var(--purple);color:#fff;border:0;cursor:pointer;font-weight:700}
+button:disabled{opacity:.5}
+nav button,.quiet{background:none;border:1px solid var(--line);color:var(--text)}
+nav button[aria-current]{border-color:var(--cyan);color:var(--cyan)}
+input,textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);margin:4px 0 12px}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin:12px 0}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.mute{color:var(--mute)}
+#msg{min-height:24px;color:var(--cyan)}
+</style>
+</head>
+<body>
+<header><nav id="nav"></nav></header>
+<main><p id="msg" role="status"></p><div id="view">Loading…</div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// PASTE YOUR TWO SUPABASE VALUES HERE (use the public "anon" key only)
+const SUPABASE_URL = "https://lripvjfnuzxboxkrrdfn.supabase.co/rest/v1/";
+const SUPABASE_KEY = "sb_publishable_WsIAT8vvs3seGnWLxWf0pQ_E-50mrZ_";
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const say = t => $("msg").textContent = t;
+let db, user = null, admin = false, page = "home";
+
+function go(p){ page = p; say(""); render(); }
+
+async function render(){
+  const tabs = user ? ["home","games","profile"] : ["home","games","account"];
+  $("nav").innerHTML = tabs.map(t =>
+    `<button data-p="${t}" ${t===page?'aria-current="page"':""}>${t[0].toUpperCase()+t.slice(1)}</button>`).join("");
+  $("nav").querySelectorAll("button").forEach(b => b.onclick = () => go(b.dataset.p));
+  const v = $("view");
+  if(page==="home"){
+    v.innerHTML = `<h1>Trade, sell and buy Roblox items</h1>
+      <p class="mute">Accounts, profiles and the game directory are open now.</p>
+      <div class="card"><h3>Stay safe</h3><p>Never share your password or cookie. This site is not affiliated with or endorsed by Roblox.</p></div>`;
+  } else if(page==="account"){
+    v.innerHTML = `<h2>Your account</h2><form class="card" id="auth">
+      <label>Email<input id="email" type="email" required></label>
+      <label>Password (8+ characters, not your Roblox password)<input id="pass" type="password" minlength="8" required></label>
+      <button value="in">Log in</button> <button value="up" class="quiet">Sign up</button></form>`;
+    $("auth").onsubmit = async e => {
+      e.preventDefault();
+      const creds = { email: $("email").value, password: $("pass").value };
+      const up = e.submitter.value === "up";
+      const { data, error } = up ? await db.auth.signUp(creds) : await db.auth.signInWithPassword(creds);
+      if(error) say(error.message);
+      else if(up && !data.session) say("Check your email to confirm, then log in.");
+    };
+  } else if(page==="profile"){
+    const { data: p, error } = await db.from("profiles").select().eq("id", user.id).single();
+    if(page!=="profile") return;
+    if(error) return say(error.message);
+    v.innerHTML = `<h2>Your profile</h2>
+      <p class="mute">${p.verified ? "Verified" : "Not verified"}. Joined ${new Date(p.created_at).toLocaleDateString()}${admin ? ". Administrator" : ""}</p>
+      <form class="card" id="prof">
+      <label>Roblox username<input id="rb" value="${esc(p.roblox_username)}" pattern="[A-Za-z0-9_]{3,20}" title="3 to 20 letters, numbers or _" required></label>
+      <label>About you<textarea id="bio" maxlength="300">${esc(p.bio)}</textarea></label>
+      <button>Save profile</button> <button type="button" class="quiet" id="out">Log out</button></form>`;
+    $("prof").onsubmit = async e => {
+      e.preventDefault();
+      const { error } = await db.from("profiles")
+        .update({ roblox_username: $("rb").value, bio: $("bio").value }).eq("id", user.id);
+      say(error ? (error.code==="23505" ? "That username is already taken." : error.message) : "Profile saved.");
+    };
+    $("out").onclick = () => db.auth.signOut();
+  } else {
+    const { data, error } = await db.from("games").select().order("name");
+    if(page!=="games") return;
+    if(error) return say(error.message);
+    v.innerHTML = `<h2>Games</h2>
+      <input id="q" type="search" placeholder="Search games" aria-label="Search games">
+      <div id="list"></div>
+      ${admin ? `<form class="card" id="add"><label>New game name<input id="name" minlength="2" maxlength="60" required></label><button>Add game</button></form>` : ""}`;
+    const draw = () => {
+      const rows = data.filter(g => g.name.toLowerCase().includes($("q").value.toLowerCase()));
+      $("list").innerHTML = rows.map(g => `<div class="card row"><span>${esc(g.name)}${g.enabled?"":" (hidden)"}</span>
+        ${admin ? `<button class="quiet" data-id="${g.id}">${g.enabled?"Hide":"Show"}</button>` : ""}</div>`).join("")
+        || `<p class="mute">No games found.</p>`;
+      $("list").querySelectorAll("button").forEach(b => b.onclick = async () => {
+        const g = data.find(x => x.id == b.dataset.id);
+        const { error } = await db.from("games").update({ enabled: !g.enabled }).eq("id", g.id);
+        error ? say(error.message) : go("games");
+      });
+    };
+    $("q").oninput = draw; draw();
+    if(admin) $("add").onsubmit = async e => {
+      e.preventDefault();
+      const { error } = await db.from("games").insert({ name: $("name").value.trim() });
+      error ? say(error.message) : go("games");
+    };
+  }
+}
+
+if(!SUPABASE_URL.startsWith("https://")){
+  $("view").textContent = "Setup needed: paste your Supabase URL and anon key into index.html.";
+} else {
+  db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  db.auth.onAuthStateChange((_, session) => setTimeout(async () => {
+    const next = session?.user ?? null;
+    if(user && next && user.id === next.id) return;
+    user = next;
+    admin = false;
+    if(user){
+      const { data } = await db.from("user_roles").select("role").eq("user_id", user.id).maybeSingle();
+      admin = data?.role === "admin";
+      if(page==="account") page = "profile";
+    } else if(page==="profile") page = "home";
+    render();
+  }, 0));
+}
+</script>
+</body>
+</html>
